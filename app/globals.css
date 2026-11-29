@@ -319,3 +319,17 @@
  .booth-app:not(.booth-in-session) .hero-heading{font-size:clamp(4rem,5.2vw,6rem)}
  .booth-app:not(.booth-in-session) .booth-feature-bar{width:min(100%,940px);flex-shrink:0;margin-bottom:12px}
 }
+
+/* Decorative and heading motion only: camera, QR and photo slots remain stable. */
+@keyframes booth-heading-enter{from{opacity:.35;translate:0 9px}to{opacity:1;translate:0 0}}
+@keyframes booth-art-enter{from{opacity:.5;translate:0 20px;scale:.96}to{opacity:1;translate:0 0;scale:1}}
+@media(prefers-reduced-motion:no-preference){
+.booth-hero :is(.hero-heading,.hero-eyebrow,.hero-cta){animation:booth-heading-enter .55s cubic-bezier(.2,.75,.25,1) both}
+.booth-hero .hero-heading{animation-delay:70ms}.booth-hero .hero-cta{animation-delay:140ms}
+.booth-hero .hero-art{animation:booth-art-enter .65s cubic-bezier(.2,.75,.25,1) both}
+.booth-stage :is(.stage-heading,.capture-heading){animation:booth-heading-enter .25s cubic-bezier(.2,.75,.25,1)}
+.booth-stage :is(.finishing-filter-option,.template-mode-tabs button,.template-library button,.camera-shutter):not(:disabled):active{scale:.975}
+.booth-stage .finishing-filter-option[aria-pressed="true"] .finishing-filter-check{animation:booth-heading-enter .18s ease-out}
+}
+.booth-stage :is(button,input):focus-visible{outline:2px solid #2872e6;outline-offset:3px}
+@media(hover:none),(prefers-reduced-motion:reduce){.booth-stage button:not(:disabled):hover{transform:none}}
