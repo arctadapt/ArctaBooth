@@ -10,17 +10,19 @@ interface CameraViewProps {
   remainingPhotos?: number
   onVideoCapture?: (video: Blob) => void
   onTakeFrames?: (frames: string[]) => void
+  onRecordingPendingChange?: (delta: 1 | -1) => void
 }
 
-export default function CameraView({ onCapture, autoCapture = false, remainingPhotos = 1, onVideoCapture, onTakeFrames }: CameraViewProps) {
+export default function CameraView({ onCapture, autoCapture = false, remainingPhotos = 1, onVideoCapture, onTakeFrames, onRecordingPendingChange }: CameraViewProps) {
   const videoRef = useRef<HTMLVideoElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const streamRef = useRef<MediaStream | null>(null)
   const recorderRef = useRef<MediaRecorder | null>(null)
-  const recordedChunksRef = useRef<Blob[]>([])
   const recentFramesRef = useRef<string[]>([])
   const onTakeFramesRef = useRef(onTakeFrames)
   onTakeFramesRef.current = onTakeFrames
+  const onRecordingPendingChangeRef = useRef(onRecordingPendingChange)
+  onRecordingPendingChangeRef.current = onRecordingPendingChange
   const onVideoCaptureRef = useRef(onVideoCapture)
   onVideoCaptureRef.current = onVideoCapture
   const [recording, setRecording] = useState(false)
@@ -44,6 +46,7 @@ export default function CameraView({ onCapture, autoCapture = false, remainingPh
 
   // Inisialisasi kamera saat komponen dimuat
   useEffect(() => {
+    let disposed = false
     const startCamera = async () => {
       try {
         setDebugInfo("Memulai akses kamera...")
@@ -71,6 +74,7 @@ export default function CameraView({ onCapture, autoCapture = false, remainingPh
 
         const mediaStream = await navigator.mediaDevices.getUserMedia(constraints)
 
+        if (disposed) { mediaStream.getTracks().forEach(track=>track.stop()); return }
         if (!mediaStream || mediaStream.getVideoTracks().length === 0) {
           throw new Error("Tidak ada track video yang tersedia")
         }
@@ -148,6 +152,7 @@ export default function CameraView({ onCapture, autoCapture = false, remainingPh
     )
 
     return () => {
+      disposed = true
       clearTimeout(timer)
       if (recorderRef.current?.state === "recording") recorderRef.current.stop()
       if (streamRef.current) {
@@ -250,17 +255,23 @@ export default function CameraView({ onCapture, autoCapture = false, remainingPh
       if (!stream || !isCameraReady || typeof MediaRecorder === "undefined") throw new Error("Kamera belum siap atau browser tidak mendukung rekaman.")
       const mime = ["video/webm;codecs=vp8", "video/webm", "video/mp4"].find(type => MediaRecorder.isTypeSupported(type))
       if (!mime) throw new Error("Format rekaman tidak didukung browser ini.")
-      recordedChunksRef.current = []
+      const chunks: Blob[] = []
       const recorder = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 1200000 })
-      recorder.ondataavailable = event => { if (event.data.size) recordedChunksRef.current.push(event.data) }
-      recorder.onstop = () => {
+      let settled = false
+      const settle = () => {
+        if (settled) return
+        settled = true
         setRecording(false)
-        const blob = new Blob(recordedChunksRef.current, { type: mime.split(";")[0] })
+        const blob = new Blob(chunks, { type: mime.split(";")[0] })
         if (blob.size) onVideoCaptureRef.current?.(blob)
+        onRecordingPendingChangeRef.current?.(-1)
       }
-      recorder.onerror = () => { setRecording(false); setRecordingError("Rekaman gagal. Silakan coba lagi.") }
+      recorder.ondataavailable = event => { if (event.data.size) chunks.push(event.data) }
+      recorder.onstop = settle
+      recorder.onerror = () => { setRecordingError("Rekaman gagal. Silakan coba lagi."); if (recorder.state==="inactive") settle() }
       recorderRef.current = recorder
       recorder.start(1000)
+      onRecordingPendingChangeRef.current?.(1)
       setRecordingError(null)
       setRecording(true)
     } catch (cause) { setRecordingError(cause instanceof Error ? cause.message : "Tidak dapat merekam.") }

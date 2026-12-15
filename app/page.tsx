@@ -3,6 +3,8 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 import dynamic from "next/dynamic"
 import type { CustomFrame } from "@/lib/custom-frame"
+import { SessionDelivery, EMPTY_DELIVERY, type DeliverySnapshot } from "@/lib/session-delivery"
+import { encodeSessionGif } from "@/lib/session-gif"
 import PhotoStrip from "@/components/photo-strip"
 import BrowserCheck from "@/components/browser-check"
 import { Button } from "@/components/ui/button"
@@ -13,7 +15,6 @@ const CameraView = dynamic(() => import("@/components/camera-view"), {
   ssr: false,
   loading: () => <p role="status" className="py-10 text-center text-sm text-slate-600">Menyiapkan kamera...</p>,
 })
-const SessionMedia = dynamic(() => import("@/components/session-media"), { ssr: false })
 const QRCodeSVG = dynamic(() => import("qrcode.react").then(module => module.QRCodeSVG), {
   ssr: false,
   loading: () => <div role="status" className="grid h-[205px] w-[205px] place-items-center text-sm text-slate-600">Menyiapkan QR Code...</div>,
@@ -41,22 +42,20 @@ export default function Home() {
   const [draggingPhoto, setDraggingPhoto] = useState<number | null>(null)
   const [hoveredSlot, setHoveredSlot] = useState<number | null>(null)
   const [finalImage, setFinalImage] = useState<string | null>(null)
-  const [sessionGif, setSessionGif] = useState<Blob | null>(null)
-  const [takeGifs, setTakeGifs] = useState<Blob[]>([])
   const [takeFrames, setTakeFrames] = useState<string[][]>([])
-  const [mediaReady, setMediaReady] = useState(false)
-  const [sessionVideo, setSessionVideo] = useState<Blob | null>(null)
-  const [cameraVideo, setCameraVideo] = useState<Blob | null>(null)
-  const [shareUrl, setShareUrl] = useState<string | null>(null)
-  const [sharing, setSharing] = useState(false)
-  const [shareError, setShareError] = useState<string | null>(null)
+  const pendingFramesRef = useRef<string[]>([])
+  const [recordings, setRecordings] = useState<Blob[]>([])
+  const [recordingPending, setRecordingPending] = useState(0)
+  const [deliveryState, setDeliveryState] = useState<DeliverySnapshot>(EMPTY_DELIVERY)
+  const deliveryRef = useRef<SessionDelivery | null>(null)
+  const sessionEpochRef = useRef(0)
+  const captureEpoch = sessionEpochRef.current
+  const shareUrl = deliveryState.shareUrl
+  const deliveryPending = deliveryState.pending > 0 || deliveryState.publishing || recordingPending > 0
+  const deliveryComplete = Boolean(shareUrl && deliveryState.total > 0 && deliveryState.done === deliveryState.total && !deliveryPending && !deliveryState.failed)
   const [email, setEmail] = useState("")
   const [emailSending, setEmailSending] = useState(false)
   const [emailStatus, setEmailStatus] = useState<string | null>(null)
-  const uploadStartedRef = useRef(false)
-  const deliveryRef = useRef<{ id: string; grant?: string; uploaded: Map<string, { name: string; url: string; type: string }>; transferred: Set<string> } | null>(null)
-  const deliveryBusyRef = useRef(false)
-  const [deliveryProgress, setDeliveryProgress] = useState("")
   const [selectedFilter, setSelectedFilter] = useState(photoFilters[0])
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -115,7 +114,7 @@ export default function Home() {
     setSeconds(phaseDuration[next])
     setDeadline(Date.now() + phaseDuration[next] * 1000)
     setError(null)
-    if (next === "finishing") setPending(null)
+    if (next === "finishing") { setPending(null); pendingFramesRef.current = [] }
   }, [])
 
   useEffect(() => {
@@ -137,11 +136,16 @@ export default function Home() {
   }, [deadline, transition])
 
   function reset() {
+    if (step === "download" && (deliveryPending || emailSending)) return
+    if (step !== "welcome" && deliveryState.total > 0 && !deliveryComplete && !window.confirm("Sebagian media mungkin belum tersimpan. Akhiri sesi ini?")) return
+    sessionEpochRef.current += 1
+    deliveryRef.current?.cancel(); deliveryRef.current = null
+    pendingFramesRef.current = []
     phaseRef.current = null
     setPhase(null); setDeadline(null); setStep("welcome")
     setGallery([]); setAssignments({}); setPending(null); setSelectedSlot(null)
     setBuiltinTemplates([]); setSelectedBuiltin(null); setCustomFrame(null); setBusy(false)
-    setFinalImage(null); setSessionGif(null); setTakeGifs([]); setTakeFrames([]); setMediaReady(false); setSessionVideo(null); setCameraVideo(null); setShareUrl(null); setShareError(null); setEmail(""); setEmailStatus(null); uploadStartedRef.current = false; deliveryRef.current = null; setDeliveryProgress(""); setMode("builtin"); setSelectedFilter(photoFilters[0]); setError(null)
+    setFinalImage(null); setTakeFrames([]); setRecordings([]); setRecordingPending(0); setDeliveryState(EMPTY_DELIVERY); setEmail(""); setEmailStatus(null); setMode("builtin"); setSelectedFilter(photoFilters[0]); setError(null)
   }
 
   function placePhoto(slot: number, photoIndex: number) {
@@ -216,6 +220,9 @@ export default function Home() {
     if (!pending) return
     const index = gallery.length
     setGallery(previous => [...previous, pending])
+    const frames = pendingFramesRef.current
+    setTakeFrames(previous => [...previous, frames.length ? frames : [pending]])
+    pendingFramesRef.current = []
     if (slot !== null) setAssignments(previous => ({ ...previous, [slot]: index }))
     setPending(null)
     setSelectedSlot(null)
@@ -245,6 +252,7 @@ export default function Home() {
   }
 
   async function generate() {
+    const epoch = sessionEpochRef.current
     setBusy(true); setError(null)
     try {
       if (!assigned.some(Boolean)) throw new Error("Pilih setidaknya satu foto untuk template.")
@@ -259,87 +267,53 @@ export default function Home() {
         const canvas = await html2canvas(element, { useCORS: true, backgroundColor: null, scale: 3, onclone: document => { const strip = document.getElementById("photo-strip"); if (strip) strip.style.filter = selectedFilter.filter } })
         image = canvas.toDataURL("image/png")
       }
+      if (epoch !== sessionEpochRef.current) return
       phaseRef.current = null; setPhase(null); setDeadline(null)
-      setFinalImage(image); setSessionGif(null); setTakeGifs([]); setMediaReady(false); uploadStartedRef.current = false; deliveryRef.current = null; setDeliveryProgress(""); setSessionVideo(cameraVideo); setShareUrl(null); setStep("download")
+      setFinalImage(image); setStep("download")
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Gagal membuat hasil foto.")
     } finally { setBusy(false) }
   }
   finishingRef.current = () => { void generate() }
 
-  async function createShareLink() {
-    if (!finalImage || deliveryBusyRef.current) return
-    deliveryBusyRef.current = true
-    setSharing(true); setShareError(null); setDeliveryProgress("Menyiapkan file…")
-    try {
-      const files: File[] = []
-      const imageBlob = await (await fetch(finalImage)).blob()
-      files.push(new File([imageBlob], "hasil-photobooth.png", { type: "image/png" }))
-      for (let i = 0; i < gallery.length; i++) {
-        const photoBlob = await (await fetch(gallery[i])).blob()
-        files.push(new File([photoBlob], "foto-" + (i + 1) + ".png", { type: "image/png" }))
-      }
-      if (sessionGif) files.push(new File([sessionGif], "gif-semua-foto.gif", { type: "image/gif" }))
-      takeGifs.forEach((blob, index) => files.push(new File([blob], "gif-take-" + (index + 1) + ".gif", { type: "image/gif" })))
-      if (sessionVideo) files.push(new File([sessionVideo], sessionVideo.type === "video/mp4" ? "video-sesi.mp4" : "video-sesi.webm", { type: sessionVideo.type || "video/webm" }))
-      if (!mediaReady) throw new Error("GIF masih diproses. Tunggu sebentar.")
-      const { upload } = await import("@vercel/blob/client")
-      const delivery = deliveryRef.current ?? { id: crypto.randomUUID(), uploaded: new Map<string, { name: string; url: string; type: string }>(), transferred: new Set<string>() }
-      deliveryRef.current = delivery
-      const sessionId = delivery.id
-      async function storageRequest(body: Record<string, unknown>) {
-        const response = await fetch("/api/sessions", {
-          method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ sessionId, ...body }), signal: AbortSignal.timeout(57000),
-        })
-        const data = await response.json().catch(() => ({error:"Server penyimpanan gagal (HTTP " + response.status + ")."}))
-        if (!response.ok) throw new Error(data.error || "Gagal menyimpan hasil sesi.")
-        return data as { grant?: string; shareUrl?: string; success?: boolean }
-      }
-      for (let offset = 0; offset < files.length; offset += 3) {
-        const results = await Promise.allSettled(files.slice(offset, offset + 3).map(async file => {
-          if (delivery.uploaded.has(file.name)) return
-          const uploaded = await upload("sessions/" + sessionId + "/" + file.name, file, {
-            access: "public", handleUploadUrl: "/api/sessions/upload",
-            contentType: file.type, multipart: file.size > 8 * 1024 * 1024,
-          })
-          delivery.uploaded.set(file.name, {name:file.name,url:uploaded.url,type:file.type})
-          setDeliveryProgress("Upload file " + delivery.uploaded.size + "/" + files.length)
-        }))
-        const failed = results.find(result => result.status === "rejected")
-        if (failed?.status === "rejected") throw failed.reason
-      }
-      if (!delivery.grant) {
-        setDeliveryProgress("Membuat folder Google Drive…")
-        const initialized = await storageRequest({action:"init"})
-        if (!initialized.grant) throw new Error("Folder sesi gagal disiapkan.")
-        delivery.grant = initialized.grant
-      }
-      const media = Array.from(delivery.uploaded.values())
-      for (let offset = 0; offset < media.length; offset += 3) {
-        const results = await Promise.allSettled(media.slice(offset, offset + 3).map(async item => {
-          if (delivery.transferred.has(item.name)) return
-          setDeliveryProgress("Menyimpan ke Google Drive " + delivery.transferred.size + "/" + media.length)
-          await storageRequest({action:"transfer",grant:delivery.grant,media:item})
-          delivery.transferred.add(item.name)
-          setDeliveryProgress("Menyimpan ke Google Drive " + delivery.transferred.size + "/" + media.length)
-        }))
-        const failed = results.find(result => result.status === "rejected")
-        if (failed?.status === "rejected") throw failed.reason
-      }
-      setDeliveryProgress("Membuat tautan QR…")
-      const data = await storageRequest({action:"finish",grant:delivery.grant})
-      if (!data.shareUrl) throw new Error("Gagal membuat tautan.")
-      setShareUrl(data.shareUrl)
-    } catch (cause) { setShareError(cause instanceof Error ? cause.message : "Gagal mengunggah hasil sesi.") }
-    finally { deliveryBusyRef.current = false; setSharing(false) }
-  }
+  // Keep one queue for the entire session; repeated renders cannot duplicate named jobs.
+  useEffect(() => {
+    if (step === "welcome" || step === "template") return
+    if (!gallery.length && !recordings.length && !finalImage) return
+    let delivery = deliveryRef.current
+    if (!delivery) {
+      const next = new SessionDelivery(snapshot => {
+        if (deliveryRef.current === next) setDeliveryState(snapshot)
+      })
+      deliveryRef.current = next
+      delivery = next
+    }
+    gallery.forEach((photo,index) => {
+      delivery.enqueue("foto-" + (index+1) + ".jpg", async signal => (await fetch(photo,{signal})).blob(), "media", "image/jpeg")
+    })
+    takeFrames.forEach((frames,index) => {
+      if(frames.length)delivery.enqueue("gif-take-"+(index+1)+".gif",signal=>encodeSessionGif(frames,180,signal),"gif","image/gif")
+    })
+    recordings.forEach((blob,index)=>{
+      const extension=blob.type==="video/mp4"?"mp4":"webm"
+      const name=index===0?"video-sesi."+extension:"video-sesi-"+(index+1)+"."+extension
+      delivery.enqueue(name,async()=>blob,"media",blob.type||"video/webm")
+    })
+    if ((step === "finishing" || step === "download") && gallery.length) {
+      delivery.enqueue("gif-semua-foto.gif",signal=>encodeSessionGif(gallery,650,signal),"gif","image/gif")
+    }
+    if (step === "download" && finalImage) {
+      delivery.enqueue("hasil-photobooth.png",async signal=>(await fetch(finalImage,{signal})).blob(),"media","image/png")
+      delivery.publish()
+    }
+  }, [step,gallery,takeFrames,recordings,finalImage])
 
   useEffect(() => {
-    if (step !== "download" || !finalImage || !mediaReady || uploadStartedRef.current) return
-    uploadStartedRef.current = true
-    void createShareLink()
-  }, [step, finalImage, mediaReady])
+    if (step === "welcome" || (!deliveryPending && !(step==="download" && !deliveryComplete))) return
+    const warn = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = "" }
+    window.addEventListener("beforeunload",warn)
+    return () => window.removeEventListener("beforeunload",warn)
+  }, [step,deliveryPending,deliveryComplete])
 
   async function sendSessionEmail(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -353,10 +327,6 @@ export default function Home() {
     } catch (cause) { setEmailStatus(cause instanceof Error ? cause.message : "Gagal mengirim email.") }
     finally { setEmailSending(false) }
   }
-
-  const handleMediaChange = useCallback((media: { compilation: Blob | null; takes: Blob[] }) => {
-    setSessionGif(media.compilation); setTakeGifs(media.takes); setMediaReady(true)
-  }, [])
 
   function download() {
     if (!finalImage) return
@@ -375,8 +345,8 @@ export default function Home() {
     <main className={"booth-app min-h-screen px-3 py-3 sm:px-5 sm:py-4 " + (step === "welcome" ? "" : step === "template" ? "booth-in-session booth-template-screen" : "booth-in-session")}>
       <div className="booth-shell mx-auto max-w-[1440px]">
         <header className="booth-nav mb-3 flex items-center justify-between gap-3">
-          <button onClick={reset} className="flex items-center gap-2.5 text-left" aria-label="ArctaBooth. Capture the moment — Home"><span className="brand-symbol"><Aperture className="h-5 w-5" /></span><span className="leading-tight"><strong className="block text-lg tracking-tight">ArctaBooth<span className="text-blue-600">.</span></strong><small className="block text-[10px] tracking-wide text-slate-500">Capture the moment</small></span></button>
-          <div className="hidden items-center gap-9 text-sm font-medium text-slate-600 md:flex"><button onClick={reset} className="hover:text-blue-600">Home</button><button onClick={() => transition("template")} className="hover:text-blue-600">Photobooth</button><span className="text-slate-400">Made for memories</span></div>
+          <button onClick={reset} disabled={step==="download" && (deliveryPending || emailSending)} className="flex items-center gap-2.5 text-left disabled:opacity-60" aria-label="ArctaBooth. Capture the moment — Home"><span className="brand-symbol"><Aperture className="h-5 w-5" /></span><span className="leading-tight"><strong className="block text-lg tracking-tight">ArctaBooth<span className="text-blue-600">.</span></strong><small className="block text-[10px] tracking-wide text-slate-500">Capture the moment</small></span></button>
+          <div className="hidden items-center gap-9 text-sm font-medium text-slate-600 md:flex"><button onClick={reset} disabled={step==="download" && (deliveryPending || emailSending)} className="hover:text-blue-600 disabled:opacity-60">Home</button><button onClick={() => transition("template")} disabled={step!=="welcome"} className="hover:text-blue-600 disabled:opacity-60">Photobooth</button><span className="text-slate-400">Made for memories</span></div>
           
         </header>
         {step !== "welcome" && <div className="session-progress mx-auto mb-5 w-full max-w-none">
@@ -400,7 +370,7 @@ export default function Home() {
         </div>}
 
         {step === "welcome" && <>
-          <section className="booth-hero booth-welcome-hero relative overflow-hidden"><div className="hero-orbit hero-orbit-one" /><div className="hero-orbit hero-orbit-two" /><div className="relative z-10 grid min-h-[350px] items-center gap-5 px-6 py-8 md:grid-cols-[.94fr_1.06fr] md:px-10 md:py-10"><div className="max-w-lg booth-welcome-copy"><div className="hero-eyebrow"><span className="h-1.5 w-1.5 rounded-full bg-blue-500" /> YOUR OWN LITTLE PHOTO STUDIO <Sparkles className="h-4 w-4" /></div><h1 className="hero-heading mt-4"><span className="booth-headline-mask"><span>Every moment</span></span><span className="booth-headline-mask"><em>is yours.</em></span></h1><p className="mt-5 max-w-sm text-sm leading-7 text-slate-600 md:text-base">Choose a template, capture freely, and make the memories yours.</p><button onClick={() => transition("template")} className="hero-cta mt-5">Start Photobooth <span className="cta-arrow"><ArrowRight className="h-4 w-4" /></span></button><p className="mt-5 flex items-center gap-2 text-xs text-slate-500"><ShieldCheck className="h-4 w-4 text-blue-600" /> No sign up. No installation. Just memories.</p></div><div className="hero-art relative mx-auto h-[240px] w-full max-w-[450px] md:h-[290px]" aria-label="Ilustrasi photo strip" onPointerMove={event => { if (event.pointerType !== "mouse" || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return; const rect = event.currentTarget.getBoundingClientRect(); event.currentTarget.style.setProperty("--booth-x", ((event.clientX - rect.left) / rect.width - .5).toFixed(3)); event.currentTarget.style.setProperty("--booth-y", ((event.clientY - rect.top) / rect.height - .5).toFixed(3)); }} onPointerLeave={event => { event.currentTarget.style.removeProperty("--booth-x"); event.currentTarget.style.removeProperty("--booth-y"); }}><div className="hero-glow" /><div className="hero-strip hero-strip-back"><div className="mock-photo mock-photo-a"><Heart /></div><div className="mock-photo mock-photo-b"><Sparkles /></div><div className="mock-photo mock-photo-c"><Camera /></div><span>sweet memories ♡</span></div><div className="hero-strip hero-strip-front"><div className="mock-photo mock-photo-d"><Sparkles /></div><div className="mock-photo mock-photo-e"><Heart /></div><div className="mock-photo mock-photo-f"><Aperture /></div><span>arctabooth · 2026</span></div><div className="hero-sticker hero-sticker-one">✦</div><div className="hero-sticker hero-sticker-two">♡</div></div></div></section>
+          <section className="booth-hero booth-welcome-hero relative overflow-hidden"><div className="hero-orbit hero-orbit-one" /><div className="hero-orbit hero-orbit-two" /><div className="relative z-10 grid min-h-[350px] items-center gap-5 px-6 py-8 md:grid-cols-[.94fr_1.06fr] md:px-10 md:py-10"><div className="max-w-lg booth-welcome-copy"><div className="hero-eyebrow"><span className="h-1.5 w-1.5 rounded-full bg-blue-500" /> YOUR OWN LITTLE PHOTO STUDIO <Sparkles className="h-4 w-4" /></div><h1 className="hero-heading mt-4"><span className="booth-headline-mask"><span>Every moment</span></span><span className="booth-headline-mask"><em>is yours.</em></span></h1><p className="mt-5 max-w-sm text-sm leading-7 text-slate-600 md:text-base">Choose a template, capture freely, and make the memories yours.</p><button onClick={() => transition("template")} className="hero-cta mt-5">Start Photobooth <span className="cta-arrow"><ArrowRight className="h-4 w-4" /></span></button><p className="mt-5 flex items-center gap-2 text-xs text-slate-500"><ShieldCheck className="h-4 w-4 text-blue-600" /> No sign up. No installation. Just memories.</p><p className="mt-2 max-w-sm text-[11px] leading-5 text-slate-600">Foto yang disimpan, GIF dan rekaman video tanpa suara diproses selama sesi dan diunggah ke penyimpanan online. Tautan hasil dapat dibuka oleh siapa pun yang memilikinya. <a className="underline" href="/privacy">Privacy Policy</a>.</p></div><div className="hero-art relative mx-auto h-[240px] w-full max-w-[450px] md:h-[290px]" aria-label="Ilustrasi photo strip" onPointerMove={event => { if (event.pointerType !== "mouse" || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return; const rect = event.currentTarget.getBoundingClientRect(); event.currentTarget.style.setProperty("--booth-x", ((event.clientX - rect.left) / rect.width - .5).toFixed(3)); event.currentTarget.style.setProperty("--booth-y", ((event.clientY - rect.top) / rect.height - .5).toFixed(3)); }} onPointerLeave={event => { event.currentTarget.style.removeProperty("--booth-x"); event.currentTarget.style.removeProperty("--booth-y"); }}><div className="hero-glow" /><div className="hero-strip hero-strip-back"><div className="mock-photo mock-photo-a"><Heart /></div><div className="mock-photo mock-photo-b"><Sparkles /></div><div className="mock-photo mock-photo-c"><Camera /></div><span>sweet memories ♡</span></div><div className="hero-strip hero-strip-front"><div className="mock-photo mock-photo-d"><Sparkles /></div><div className="mock-photo mock-photo-e"><Heart /></div><div className="mock-photo mock-photo-f"><Aperture /></div><span>arctabooth · 2026</span></div><div className="hero-sticker hero-sticker-one">✦</div><div className="hero-sticker hero-sticker-two">♡</div></div></div></section>
           <div className="booth-feature-bar relative z-20 mx-auto -mt-7 grid max-w-4xl gap-0 sm:grid-cols-3"><div className="feature-unit"><span className="feature-icon"><Camera className="h-5 w-5" /></span><span><strong>Snap your photos</strong><small>One shot at a time</small></span></div><div className="feature-unit"><span className="feature-icon"><ImageIcon className="h-5 w-5" /></span><span><strong>Choose your template</strong><small>Built-in or upload yours</small></span></div><div className="feature-unit"><span className="feature-icon"><Download className="h-5 w-5" /></span><span><strong>Save your memories</strong><small>Download your photo strip</small></span></div></div>
           <footer className="booth-legal-footer" aria-label="Legal information"><span>© 2026 ArctaBooth</span><nav aria-label="Legal"><a href="/privacy">Privacy Policy</a><a href="/terms">Terms of Service</a></nav></footer>
         </>}
@@ -408,12 +378,12 @@ export default function Home() {
         {step === "template" && <section className="booth-workspace booth-stage booth-stage-template mx-auto max-w-7xl "><div className="stage-heading text-center"><span className="stage-kicker">✦ MAKE IT YOURS</span><h1 className="text-2xl font-bold tracking-tight sm:text-3xl">Pilih <em>Template</em></h1><p className="mt-1 text-sm text-muted-foreground">Pilih desain favoritmu, lalu mulai sesi foto.</p></div><div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1.8fr)_minmax(260px,0.7fr)] template-content"><div className="template-library min-w-0"><div className="template-mode-tabs flex flex-wrap gap-2"><Button disabled={busy} variant={mode === "builtin" ? "default" : "outline"} onClick={() => { setMode("builtin"); setAssignments({}); setError(null); if (selectedBuiltin) void chooseBuiltin(selectedBuiltin) }}>Template Bawaan</Button><Button disabled={busy} variant={mode === "upload" ? "default" : "outline"} onClick={() => { setMode("upload"); setCustomFrame(null); setAssignments({}); setError(null) }}>Upload Template</Button></div>{mode === "builtin" ? <div className="template-library-content space-y-3"><p className="text-sm font-semibold">Koleksi Template · {builtinTemplates.length} desain</p><div className="template-library-scroll" tabIndex={0} aria-label="Daftar template, dapat digulir"><div className="grid grid-cols-3 gap-3">{builtinTemplates.map(item => <button type="button" key={item.url} disabled={busy} onClick={() => void chooseBuiltin(item.url)} aria-pressed={selectedBuiltin === item.url} className={"rounded-xl border-2 p-2 transition-all hover:-translate-y-0.5 hover:shadow-md " + (selectedBuiltin === item.url ? "border-blue-500 bg-blue-50" : "border-slate-200 bg-white")}><img src={item.url} alt={item.name} className="mx-auto h-24 w-full rounded-lg object-contain lg:h-28" /><p className="mt-2 truncate text-xs font-semibold capitalize">{item.name}</p></button>)}</div>{!builtinTemplates.length && <p role="status" className="text-sm text-muted-foreground">{busy ? "Memuat template..." : "Belum ada gambar di public/templates."}</p>}</div></div> : <div className="space-y-3 rounded-xl border border-dashed p-5"><h2 className="font-semibold">Upload template sendiri</h2><p className="text-sm text-muted-foreground">PNG, JPG, atau WebP. Kotak hijau menandai area foto; jumlah slot dibaca otomatis.</p><input aria-label="Pilih file template" type="file" accept="image/png,image/jpeg,image/webp" onChange={event => void uploadTemplate(event.target.files?.[0])} className="block w-full text-sm" />{customFrame && <p className="text-sm font-semibold">{customFrame.slots.length} slot foto terdeteksi</p>}</div>}<div className="template-action-bar"><div className="template-action-copy"><span className="template-action-icon"><Camera className="h-4 w-4" /></span><span><strong>Siap mengabadikan momen?</strong><small>{customFrame ? `${slotCount} slot foto siap diisi` : "Pilih template terlebih dahulu"}</small></span></div><Button className="template-action-button" disabled={busy || !customFrame} onClick={() => transition("capture")}>Mulai Sesi Foto <ArrowRight className="ml-2 h-4 w-4" /></Button></div></div><div className="template-choice-panel space-y-3 rounded-2xl border bg-slate-50/70 p-4"><div className="flex items-center justify-between"><h2 className="text-sm font-semibold">Preview template</h2><span className="rounded-full bg-white px-2 py-1 text-[10px] text-slate-500">Live preview</span></div><div className="mx-auto max-w-[155px] sm:max-w-[180px]">{preview()}</div><p className="text-center text-xs text-muted-foreground">{customFrame ? customFrame.slots.length + " slot foto" : "Pilih template"}</p></div></div>{error && <p role="alert" className="text-sm text-red-600">{error}</p>}</section>}
 
         {step === "capture" && <BrowserCheck><section className="booth-workspace booth-stage booth-stage-capture">
-          <div className="capture-heading flex flex-wrap items-center justify-between gap-3"><div><span className="stage-kicker">✦ LIGHTS, CAMERA, YOU</span><h1 className="text-2xl font-bold tracking-tight text-slate-900">Sesi <em className="font-serif font-normal text-blue-600">Foto</em></h1><p className="mt-1 text-xs text-slate-500">Ambil foto, lalu isi template pilihanmu.</p></div><Button size="sm" variant="outline" onClick={() => transition("finishing")}>Lanjut ke Finishing <ArrowRight className="ml-2 h-4 w-4" /></Button></div>
+          <div className="capture-heading flex flex-wrap items-center justify-between gap-3"><div><span className="stage-kicker">✦ LIGHTS, CAMERA, YOU</span><h1 className="text-2xl font-bold tracking-tight text-slate-900">Sesi <em className="font-serif font-normal text-blue-600">Foto</em></h1><p className="mt-1 text-xs text-slate-500">Ambil foto, lalu isi template pilihanmu. Foto yang disimpan dan rekaman sesi diunggah selama sesi berlangsung.</p></div><Button size="sm" variant="outline" onClick={() => transition("finishing")}>Lanjut ke Finishing <ArrowRight className="ml-2 h-4 w-4" /></Button></div>
           <div className="capture-layout mt-4 grid items-start gap-4 lg:grid-cols-[minmax(0,0.8fr)_minmax(0,1.2fr)]">
             <div className="capture-camera-panel min-w-0 rounded-2xl border border-blue-100 bg-white/90 p-3 sm:p-4">
               <div className="mb-3 flex items-center justify-between"><h2 className="text-sm font-bold text-slate-800">{pending ? "Foto Baru" : "Live Camera"}</h2><span className="rounded-full bg-blue-50 px-3 py-1 text-[11px] font-semibold text-blue-600">{pending ? "Pilih slot foto" : "Ready to capture"}</span></div>
-              {pending && <div className="capture-pending space-y-3"><div draggable onDragStart={event => {event.dataTransfer.effectAllowed="copy";event.dataTransfer.setData("application/x-arctabooth-pending","true")}} onDragEnd={() => setHoveredSlot(null)} className="mx-auto max-w-[320px] cursor-grab overflow-hidden rounded-2xl border-2 border-dashed border-blue-300 bg-blue-50 p-2"><img src={pending} alt="Foto baru, tarik ke template" className="mx-auto max-h-[230px] w-auto rounded-xl object-contain" draggable={false}/><p className="pt-2 text-center text-xs font-semibold text-blue-600">Tarik ke template atau ketuk slot untuk langsung memasukkan</p></div><div className="flex flex-wrap justify-center gap-2"><Button size="sm" variant="outline" onClick={()=>savePending(null)}>Simpan ke Galeri</Button><Button size="sm" variant="outline" onClick={()=>{setPending(null);setSelectedSlot(null)}}>Foto Ulang</Button></div></div>}
-              <div className={pending?"hidden":""}><CameraView onCapture={setPending} onVideoCapture={blob=>{setCameraVideo(blob);setSessionVideo(blob)}} onTakeFrames={frames=>setTakeFrames(previous=>[...previous,frames])} autoCapture={false} remainingPhotos={1}/></div>
+              {pending && <div className="capture-pending space-y-3"><div draggable onDragStart={event => {event.dataTransfer.effectAllowed="copy";event.dataTransfer.setData("application/x-arctabooth-pending","true")}} onDragEnd={() => setHoveredSlot(null)} className="mx-auto max-w-[320px] cursor-grab overflow-hidden rounded-2xl border-2 border-dashed border-blue-300 bg-blue-50 p-2"><img src={pending} alt="Foto baru, tarik ke template" className="mx-auto max-h-[230px] w-auto rounded-xl object-contain" draggable={false}/><p className="pt-2 text-center text-xs font-semibold text-blue-600">Tarik ke template atau ketuk slot untuk langsung memasukkan</p></div><div className="flex flex-wrap justify-center gap-2"><Button size="sm" variant="outline" onClick={()=>savePending(null)}>Simpan ke Galeri</Button><Button size="sm" variant="outline" onClick={()=>{pendingFramesRef.current=[];setPending(null);setSelectedSlot(null)}}>Foto Ulang</Button></div></div>}
+              <div className={pending?"hidden":""}><CameraView onCapture={photo=>{if(captureEpoch===sessionEpochRef.current)setPending(photo)}} onVideoCapture={blob=>{if(captureEpoch===sessionEpochRef.current)setRecordings(previous=>[...previous,blob])}} onRecordingPendingChange={delta=>{if(captureEpoch===sessionEpochRef.current)setRecordingPending(previous=>Math.max(0,previous+delta))}} onTakeFrames={frames=>{if(captureEpoch===sessionEpochRef.current)pendingFramesRef.current=frames}} autoCapture={false} remainingPhotos={1}/></div>
             </div>
             <div className="capture-side min-w-0 space-y-3">
               <div className="capture-template-preview rounded-2xl border border-blue-100 bg-white/90 p-3 sm:p-4"><div className="mb-2 flex items-center justify-between gap-2"><h2 className="text-sm font-bold text-slate-800">Template Kamu</h2><span className="rounded-full bg-blue-50 px-2.5 py-1 text-[11px] font-semibold text-blue-600">{remaining}/{slotCount} terisi</span></div><div className="capture-strip mx-auto">{slotBoard()}</div><p className="mt-2 text-center text-[11px] text-slate-500">{pending ? "Ketuk slot untuk langsung memasukkan foto, atau tarik foto ke slot" : "Ambil foto terlebih dahulu, lalu isi slot template"}</p></div>
@@ -436,8 +406,7 @@ export default function Home() {
         </section>}
 
         {step === "download" && finalImage && <section className="booth-workspace booth-stage booth-stage-download mx-auto flex w-full max-w-5xl flex-col items-center justify-center gap-3 text-center lg:min-h-[420px]">
-          <div className="stage-heading space-y-2"><span className="stage-kicker">✦ MADE WITH MEMORIES</span><h1 className="text-3xl font-bold">Your memories <em>are ready!</em></h1><p className="text-muted-foreground">Scan QR Code atau kirim tautan ke email untuk mengakses semua foto, GIF, dan video.</p></div>
-          <div className="hidden" aria-hidden="true"><SessionMedia photos={gallery} takeFrames={takeFrames} cameraVideo={cameraVideo} onMediaChange={handleMediaChange} /></div>
+          <div className="stage-heading space-y-2"><span className="stage-kicker">✦ MADE WITH MEMORIES</span><h1 className="text-3xl font-bold">Your memories <em>{deliveryComplete ? "are ready!" : "are on the way."}</em></h1><p className="text-muted-foreground">Scan QR Code atau kirim tautan ke email untuk mengakses semua foto, GIF, dan video.</p></div>
           <div className="grid w-full items-stretch gap-5 rounded-3xl border border-slate-200 bg-white p-5 text-left shadow-sm sm:grid-cols-[minmax(240px,0.85fr)_minmax(0,1.15fr)] lg:p-7">
             <div className="flex min-h-[275px] flex-col items-center justify-center gap-3 rounded-2xl bg-slate-50 p-5 text-center">
               {shareUrl ? <>
@@ -448,21 +417,26 @@ export default function Home() {
                   <div className="h-9 w-9 animate-spin rounded-full border-4 border-slate-200 border-t-blue-600" />
                   <span className="text-xs text-slate-500">Menyiapkan QR Code...</span>
                 </div>
-                <p className="text-xs text-slate-500">{sharing ? deliveryProgress || "Mengunggah hasil sesi ke Google Drive" : mediaReady ? "Menyiapkan tautan sesi" : "Memproses foto, GIF, dan video"}</p>
-                {shareError && <p role="alert" className="text-sm text-red-600">{shareError}</p>}
-                {shareError && <Button size="sm" variant="outline" onClick={() => void createShareLink()}>Coba Lagi</Button>}
+                <p className="text-xs text-slate-500">Menyiapkan akses folder sesi...</p>
               </>}
+              <div className="w-full space-y-2" role="status" aria-live="polite">
+                <p className="text-xs font-medium text-slate-700">{deliveryComplete ? "Semua media tersimpan." : deliveryState.done + "/" + deliveryState.total + " file tersimpan"}</p>
+                <div className="h-1.5 overflow-hidden rounded-full bg-slate-200"><div className="h-full rounded-full bg-blue-600 transition-all" style={{width:(deliveryState.total?deliveryState.done/deliveryState.total*100:0)+"%"}} /></div>
+                {!deliveryComplete && <p className="text-xs leading-5 text-slate-600">{deliveryState.failed ? "Sebagian media belum berhasil disimpan." : shareUrl ? "QR sudah bisa dipindai. Media lain akan muncul di folder setelah selesai. Jangan tutup halaman ini dahulu." : "Media sedang disimpan. Tautan akan muncul setelah folder siap."}</p>}
+              </div>
+              {deliveryState.error && <p role="alert" className="text-xs break-words text-red-600">{deliveryState.error}</p>}
+              {deliveryState.failed > 0 && <Button size="sm" variant="outline" onClick={()=>deliveryRef.current?.retry()}>Coba Lagi</Button>}
             </div>
             <form onSubmit={event => void sendSessionEmail(event)} className="flex w-full flex-col justify-center gap-4 rounded-2xl border border-slate-100 bg-white p-2 sm:p-4">
-              <div className="space-y-1"><div className="flex items-center gap-2 text-blue-600"><Mail className="h-5 w-5" /><span className="text-xs font-semibold uppercase tracking-widest">ArctaBooth Delivery</span></div><h2 className="text-xl font-bold tracking-tight text-slate-900">Kirim kenanganmu</h2><p className="text-sm leading-6 text-slate-500">Masukkan email sekarang. Kamu bisa menyiapkannya sambil menunggu QR Code.</p></div>
+              <div className="space-y-1"><div className="flex items-center gap-2 text-blue-600"><Mail className="h-5 w-5" /><span className="text-xs font-semibold uppercase tracking-widest">ArctaBooth Delivery</span></div><h2 className="text-xl font-bold tracking-tight text-slate-900">Kirim kenanganmu</h2><p className="text-sm leading-6 text-slate-500">Kirim tautan folder ke email setelah QR tersedia. File yang masih diproses akan muncul di folder yang sama.</p></div>
               <div className="space-y-2"><label htmlFor="session-email" className="block text-sm font-semibold text-slate-700">Alamat email penerima</label><input id="session-email" type="email" required autoComplete="email" placeholder="contoh@email.com" value={email} onChange={event => setEmail(event.target.value)} className="w-full rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-900 outline-none transition focus:border-blue-500 focus:bg-white focus:ring-2 focus:ring-blue-100" /></div>
               <Button type="submit" disabled={emailSending || !shareUrl} className="w-full">{emailSending ? "Mengirim email..." : shareUrl ? "Kirim Hasil ke Email" : "Menunggu QR Code Siap..."}</Button>
               {emailStatus && <p role="status" className="text-sm text-slate-600">{emailStatus}</p>}
               <Button type="button" variant="outline" disabled={!shareUrl} className="w-full" onClick={() => { if (shareUrl) void navigator.clipboard.writeText(shareUrl) }}>Salin Tautan Google Drive</Button>
-              <p className="text-center text-xs text-slate-400">Foto, GIF, dan video tersedia dalam satu folder sesi.</p>
+              <p className="text-center text-xs text-slate-400">Foto, GIF, dan video yang berhasil disimpan tersedia dalam satu folder sesi.</p>
             </form>
           </div>
-          <Button variant="ghost" disabled={sharing || emailSending} onClick={reset}><RotateCcw className="mr-2 h-4 w-4" /> Sesi Baru</Button>
+          <Button variant="ghost" disabled={deliveryPending || emailSending} onClick={reset}><RotateCcw className="mr-2 h-4 w-4" /> Sesi Baru</Button>
         </section>}
       </div>
     </main>

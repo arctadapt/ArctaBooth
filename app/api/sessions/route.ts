@@ -31,12 +31,17 @@ function verifyGrant(value: unknown, sessionId: string): FolderGrant | null {
   } catch { return null }
 }
 
+let cachedAccess: {token:string;expires:number} | undefined
 async function driveToken(signal: AbortSignal) {
+  if (cachedAccess && cachedAccess.expires > Date.now()) return cachedAccess.token
   const form = new URLSearchParams({client_id:process.env.GOOGLE_CLIENT_ID!,client_secret:process.env.GOOGLE_CLIENT_SECRET!,refresh_token:process.env.GOOGLE_REFRESH_TOKEN!,grant_type:"refresh_token"})
   const response = await fetch("https://oauth2.googleapis.com/token", {method:"POST",body:form,cache:"no-store",signal})
   const data = await response.json()
   if (!response.ok || !data.access_token) throw new Error("Autentikasi Google Drive gagal. Periksa refresh token.")
-  return data.access_token as string
+  const token = data.access_token as string
+  const expiresIn = Number(data.expires_in)
+  if (Number.isFinite(expiresIn) && expiresIn > 120) cachedAccess = {token,expires:Date.now()+(expiresIn-90)*1000}
+  return token
 }
 async function driveJson(url: string, token: string, method: string, body: unknown, signal: AbortSignal) {
   const response = await fetch(url, {method,headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},body:body===undefined?undefined:JSON.stringify(body),signal,cache:"no-store"})

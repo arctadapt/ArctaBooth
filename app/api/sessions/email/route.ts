@@ -25,8 +25,8 @@ export async function POST(request: NextRequest) {
       body: JSON.stringify({
         from: "ArctaBooth <" + process.env.RESEND_FROM_EMAIL + ">",
         to: [email],
-        subject: "Kenanganmu dari ArctaBooth sudah siap! ✨",
-        text: "Hai! ✨\n\nKenangan dari sesi ArctaBooth kamu sudah siap. Semua foto, GIF, dan video bisa kamu lihat dan unduh melalui tautan Google Drive berikut:\n\n" + link.toString() + "\n\nTerima kasih sudah mengabadikan momen bersama ArctaBooth!\n— Tim ArctaBooth",
+        subject: "Tautan kenanganmu dari ArctaBooth ✨",
+        text: "Hai! ✨\n\nTautan folder sesi ArctaBooth kamu sudah tersedia. Foto, GIF, dan video yang berhasil diproses dapat dilihat melalui tautan berikut. Jika sebagian file masih diproses, muat ulang folder setelah penyimpanan selesai:\n\n" + link.toString() + "\n\nTerima kasih sudah mengabadikan momen bersama ArctaBooth!\n— Tim ArctaBooth",
       }),
     })
     if (!response.ok) return NextResponse.json({ error: "Email belum berhasil dikirim. Silakan coba lagi." }, { status: 502 })
