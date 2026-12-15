@@ -14,7 +14,7 @@ async function driveJson(url:string,token:string,method:string,body:unknown) {
 }
 
 export const runtime = "nodejs"
-export const maxDuration = 60
+export const maxDuration = 300
 export async function POST(request:NextRequest) {
   try {
     if(!process.env.GOOGLE_CLIENT_ID||!process.env.GOOGLE_CLIENT_SECRET||!process.env.GOOGLE_REFRESH_TOKEN||!process.env.GOOGLE_DRIVE_PARENT_FOLDER_ID) return NextResponse.json({error:"Google Drive belum dikonfigurasi."},{status:503})
@@ -29,18 +29,20 @@ export async function POST(request:NextRequest) {
     }
     const token=await driveToken()
     const folder=await driveJson("https://www.googleapis.com/drive/v3/files?fields=id,webViewLink",token,"POST",{name:"ArctaBooth-"+sessionId,mimeType:"application/vnd.google-apps.folder",parents:[process.env.GOOGLE_DRIVE_PARENT_FOLDER_ID]})
-    for(const item of validated) {
-      const source=await fetch(item.url)
+    for(let offset=0;offset<validated.length;offset+=3) {
+    await Promise.all(validated.slice(offset,offset+3).map(async item=>{
+      const source=await fetch(item.url,{signal:AbortSignal.timeout(120000)})
       if(!source.ok||!source.body) throw new Error("Gagal mengambil file hasil sesi.")
       const boundary="arctabooth_"+sessionId.replaceAll("-","")
       const metadata=JSON.stringify({name:item.name,parents:[folder.id]})
       const prefix=new TextEncoder().encode("--"+boundary+"\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n"+metadata+"\r\n--"+boundary+"\r\nContent-Type: "+item.type+"\r\n\r\n")
       const suffix=new TextEncoder().encode("\r\n--"+boundary+"--")
       const stream=new ReadableStream<Uint8Array>({async start(controller){controller.enqueue(prefix);const reader=source.body!.getReader();try{while(true){const {done,value}=await reader.read();if(done)break;controller.enqueue(value)}}finally{reader.releaseLock()}controller.enqueue(suffix);controller.close()}})
-      const upload=await fetch("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id",{method:"POST",headers:{Authorization:"Bearer "+token,"Content-Type":"multipart/related; boundary="+boundary},body:stream,duplex:"half"} as RequestInit & {duplex:string})
+      const upload=await fetch("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id",{method:"POST",headers:{Authorization:"Bearer "+token,"Content-Type":"multipart/related; boundary="+boundary},body:stream,signal:AbortSignal.timeout(120000),duplex:"half"} as RequestInit & {duplex:string})
       if(!upload.ok){const details=await upload.json().catch(()=>({}));throw new Error("Upload Google Drive gagal: "+(details.error?.message||upload.status))}
+    }))
     }
     await driveJson("https://www.googleapis.com/drive/v3/files/"+encodeURIComponent(folder.id)+"/permissions?fields=id",token,"POST",{type:"anyone",role:"reader"})
     return NextResponse.json({id:sessionId,shareUrl:"https://drive.google.com/drive/folders/"+folder.id})
-  } catch(error){return NextResponse.json({error:error instanceof Error?error.message:"Gagal menyimpan sesi ke Google Drive."},{status:500})}
+  } catch(error){console.error("Session storage failed",error instanceof Error?error.message:"Unknown error");return NextResponse.json({error:error instanceof Error?error.message:"Gagal menyimpan sesi ke Google Drive."},{status:500})}
 }

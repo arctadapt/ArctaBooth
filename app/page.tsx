@@ -282,18 +282,22 @@ export default function Home() {
       const { upload } = await import("@vercel/blob/client")
       const sessionId = crypto.randomUUID()
       const media: { name: string; url: string; type: string }[] = []
-      for (const file of files) {
+      for (let offset = 0; offset < files.length; offset += 3) {
+        await Promise.all(files.slice(offset, offset + 3).map(async file => {
         const uploaded = await upload("sessions/" + sessionId + "/" + file.name, file, {
           access: "public",
           handleUploadUrl: "/api/sessions/upload",
           contentType: file.type,
+          multipart: file.size > 8 * 1024 * 1024,
         })
         media.push({ name: file.name, url: uploaded.url, type: file.type })
+        }))
       }
       const response = await fetch("/api/sessions", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ sessionId, media }),
+        signal: AbortSignal.timeout(290000),
       })
       const raw = await response.text()
       let data: { shareUrl?: string; error?: string } = {}
@@ -317,8 +321,8 @@ export default function Home() {
     if (!shareUrl || emailSending) return
     setEmailSending(true); setEmailStatus(null)
     try {
-      const response = await fetch("/api/sessions/email", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email: email.trim(), shareUrl }) })
-      const result = await response.json()
+      const response = await fetch("/api/sessions/email", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email: email.trim(), shareUrl }), signal: AbortSignal.timeout(25000) })
+      const result = await response.json().catch(() => ({ error: "Layanan email tidak merespons (HTTP " + response.status + ")." }))
       if (!response.ok) throw new Error(result.error || "Gagal mengirim email.")
       setEmailStatus("Tautan hasil sesi berhasil dikirim ke email.")
     } catch (cause) { setEmailStatus(cause instanceof Error ? cause.message : "Gagal mengirim email.") }
@@ -326,7 +330,7 @@ export default function Home() {
   }
 
   const handleMediaChange = useCallback((media: { compilation: Blob | null; takes: Blob[] }) => {
-    setSessionGif(media.compilation); setTakeGifs(media.takes); setMediaReady(true); setShareUrl(null)
+    setSessionGif(media.compilation); setTakeGifs(media.takes); setMediaReady(true)
   }, [])
 
   function download() {

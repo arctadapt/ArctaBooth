@@ -64,16 +64,18 @@ export default function SessionMedia({ photos, takeFrames, cameraVideo, onMediaC
       try {
         const takes: Blob[] = []
         for (const frames of takeFrames) {
-          if (frames.length) takes.push(await encodeGif(frames, 180))
+          if (cancelled) return
+          if (frames.length) { try { takes.push(await encodeGif(frames, 180)) } catch { /* Preserve other media if one GIF fails. */ } }
+          await new Promise(resolve => setTimeout(resolve, 0))
         }
-        const compilation = photos.length ? await encodeGif(photos, 650) : null
+        const compilation = photos.length ? await encodeGif(photos, 650).catch(() => null) : null
         if (cancelled) return
         const next = { compilation, takes }
         setMedia(next); onMediaChange(next)
         const created = [...takes, ...(compilation ? [compilation] : [])].map(blob => URL.createObjectURL(blob))
         urls.push(...created)
         setGifUrls(created)
-      } catch (e) { if (!cancelled) setError(e instanceof Error ? e.message : "Gagal membuat GIF.") }
+      } catch (e) { if (!cancelled) { setError(e instanceof Error ? e.message : "Gagal membuat GIF."); onMediaChange({ compilation: null, takes: [] }) } }
       finally { if (!cancelled) setProcessing(false) }
     }
     void run()
