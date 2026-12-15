@@ -11,9 +11,13 @@ interface CameraViewProps {
   onVideoCapture?: (video: Blob) => void
   onTakeFrames?: (frames: string[]) => void
   onRecordingPendingChange?: (delta: 1 | -1) => void
+  capturedPhoto?: string | null
+  onSavePhoto?: () => void
+  onRetakePhoto?: () => void
+  onPhotoDragEnd?: () => void
 }
 
-export default function CameraView({ onCapture, autoCapture = false, remainingPhotos = 1, onVideoCapture, onTakeFrames, onRecordingPendingChange }: CameraViewProps) {
+export default function CameraView({ onCapture, autoCapture = false, remainingPhotos = 1, onVideoCapture, onTakeFrames, onRecordingPendingChange, capturedPhoto, onSavePhoto, onRetakePhoto, onPhotoDragEnd }: CameraViewProps) {
   const videoRef = useRef<HTMLVideoElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const streamRef = useRef<MediaStream | null>(null)
@@ -25,7 +29,6 @@ export default function CameraView({ onCapture, autoCapture = false, remainingPh
   onRecordingPendingChangeRef.current = onRecordingPendingChange
   const onVideoCaptureRef = useRef(onVideoCapture)
   onVideoCaptureRef.current = onVideoCapture
-  const [recording, setRecording] = useState(false)
   const [recordingError, setRecordingError] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [countdown, setCountdown] = useState<number | null>(null)
@@ -224,10 +227,10 @@ export default function CameraView({ onCapture, autoCapture = false, remainingPh
   captureRef.current = capturePhoto
 
   const startCountdown = useCallback(() => {
-    if (!isCameraReady || countdown !== null) return
+    if (!isCameraReady || countdown !== null || capturedPhoto) return
     setSessionStarted(true)
     setCountdown(3)
-  }, [isCameraReady, countdown])
+  }, [isCameraReady, countdown, capturedPhoto])
 
   useEffect(() => {
     if (!autoCapture || !sessionStarted || !isCameraReady || remainingPhotos <= 0 || countdown !== null) return
@@ -261,7 +264,6 @@ export default function CameraView({ onCapture, autoCapture = false, remainingPh
       const settle = () => {
         if (settled) return
         settled = true
-        setRecording(false)
         const blob = new Blob(chunks, { type: mime.split(";")[0] })
         if (blob.size) onVideoCaptureRef.current?.(blob)
         onRecordingPendingChangeRef.current?.(-1)
@@ -273,7 +275,6 @@ export default function CameraView({ onCapture, autoCapture = false, remainingPh
       recorder.start(1000)
       onRecordingPendingChangeRef.current?.(1)
       setRecordingError(null)
-      setRecording(true)
     } catch (cause) { setRecordingError(cause instanceof Error ? cause.message : "Tidak dapat merekam.") }
   }, [isCameraReady])
 
@@ -300,8 +301,8 @@ export default function CameraView({ onCapture, autoCapture = false, remainingPh
   }, [isCameraReady, isMirrored])
 
   return (
-    <div className="relative mx-auto w-full max-w-[520px]">
-      <div className="relative rounded-lg overflow-hidden bg-black aspect-[4/3]">
+    <div className="camera-studio">
+      <div className="camera-viewport" data-state={capturedPhoto ? "captured" : countdown !== null ? "countdown" : "live"}>
         {error ? (
           <div className="absolute inset-0 flex items-center justify-center bg-muted">
             <div className="text-center p-4">
@@ -319,14 +320,9 @@ export default function CameraView({ onCapture, autoCapture = false, remainingPh
                 playsInline
                 webkit-playsinline="true"
                 muted
-                className={`min-w-full min-h-full object-cover ${isMirrored ? "scale-x-[-1]" : ""}`}
+                className={`absolute inset-0 h-full w-full object-cover ${isMirrored ? "scale-x-[-1]" : ""}`}
                 
               />
-            </div>
-
-            {/* Overlay persegi untuk area foto */}
-            <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
-              <div className="w-[75%] aspect-square border-2 border-white border-opacity-50 rounded-sm"></div>
             </div>
 
             {countdown !== null && (
@@ -345,24 +341,25 @@ export default function CameraView({ onCapture, autoCapture = false, remainingPh
             )}
           </>
         )}
+        {capturedPhoto && <div className="camera-captured-photo" draggable onDragStart={event=>{event.dataTransfer.effectAllowed="copy";event.dataTransfer.setData("application/x-arctabooth-pending","true")}} onDragEnd={onPhotoDragEnd}><img src={capturedPhoto} alt="Foto baru, tarik ke template" draggable={false} /></div>}
       </div>
 
       <canvas ref={canvasRef} className="hidden" />
       {recordingError && <p role="alert" className="mt-2 text-sm text-red-600">{recordingError}</p>}
-      {recording && <p className="mt-2 text-center text-sm font-semibold text-red-600">● Merekam video kamera. Video sesi direkam otomatis.</p>}
 
-      <div className="camera-toolbar mt-3" aria-label="Kontrol kamera">
-        <div className="camera-toolbar-options">
-          <button type="button" onClick={switchCamera} disabled={!isCameraReady || countdown !== null || (autoCapture && sessionStarted)} className="camera-tool" title="Ganti kamera">
-            <RefreshCw className="h-4 w-4" /><span>Ganti Kamera</span>
-          </button>
-          <button type="button" onClick={toggleMirror} disabled={!isCameraReady || countdown !== null} className={"camera-tool " + (isMirrored ? "camera-tool-active" : "")} title={isMirrored ? "Matikan mirror" : "Aktifkan mirror"} aria-pressed={isMirrored}>
-            <Flip className="h-4 w-4" /><span>{isMirrored ? "Mirror On" : "Mirror Off"}</span>
-          </button>
+      <div className="camera-studio-controls mt-3" aria-label={capturedPhoto ? "Kontrol hasil foto" : "Kontrol kamera"}>
+        <div className="camera-studio-options">
+          {capturedPhoto ? <>
+            <button type="button" className="camera-tool" onClick={onRetakePhoto}><RefreshCw className="h-4 w-4" /><span>Foto Ulang</span></button>
+            <p className="camera-drag-hint">Tarik foto ke template atau pilih slot.</p>
+          </> : <>
+            <button type="button" onClick={switchCamera} disabled={!isCameraReady || countdown !== null || (autoCapture && sessionStarted)} className="camera-tool" title="Ganti kamera"><RefreshCw className="h-4 w-4" /><span>Ganti Kamera</span></button>
+            <button type="button" onClick={toggleMirror} disabled={!isCameraReady || countdown !== null} className={"camera-tool " + (isMirrored ? "camera-tool-active" : "")} title={isMirrored ? "Matikan mirror" : "Aktifkan mirror"} aria-pressed={isMirrored}><Flip className="h-4 w-4" /><span>{isMirrored ? "Mirror On" : "Mirror Off"}</span></button>
+          </>}
         </div>
-        <button type="button" onClick={startCountdown} disabled={!isCameraReady || countdown !== null} className="camera-shutter">
+        <button type="button" onClick={capturedPhoto ? onSavePhoto : startCountdown} disabled={!capturedPhoto && (!isCameraReady || countdown !== null)} className="camera-shutter">
           <span className="camera-shutter-icon"><Camera className="h-5 w-5" /></span>
-          <span>{countdown !== null ? "Bersiap..." : autoCapture ? (sessionStarted ? "Sesi Berjalan" : "Mulai Sesi Foto") : "Ambil Foto"}</span>
+          <span>{capturedPhoto ? "Simpan ke Galeri" : countdown !== null ? "Bersiap..." : autoCapture ? (sessionStarted ? "Sesi Berjalan" : "Mulai Sesi Foto") : "Ambil Foto"}</span>
         </button>
       </div>
     </div>

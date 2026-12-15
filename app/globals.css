@@ -382,3 +382,18 @@
 .legal-page .booth-legal-footer{max-width:980px;margin-top:12px}
 .legal-page a:focus-visible,.booth-legal-footer a:focus-visible{outline:2px solid #1764e7;outline-offset:4px;border-radius:2px}
 @media(max-width:480px){.booth-legal-footer{justify-content:center;text-align:center}.legal-header{gap:8px}.legal-document{border-radius:18px}}
+
+/* One square viewfinder for live preview, countdown and the accepted frame. */
+.camera-studio{position:relative;width:100%;max-width:390px;margin:0 auto;min-width:0}
+.camera-viewport{position:relative;width:100%;aspect-ratio:1/1;overflow:hidden;border-radius:16px;background:#0c1526;isolation:isolate}
+.camera-captured-photo{position:absolute;inset:0;z-index:3;cursor:grab;background:#0c1526;overflow:hidden}
+.camera-captured-photo:active{cursor:grabbing}
+.camera-captured-photo img{display:block;width:100%;height:100%;object-fit:cover}
+.camera-studio-controls{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);align-items:stretch;gap:8px;padding:8px;border:1px solid #e1ebf9;border-radius:18px;background:linear-gradient(110deg,#f5f9ff,#fff);box-shadow:0 5px 15px #2d65a40d;min-height:70px}
+.camera-studio-options{display:flex;align-items:center;justify-content:center;gap:3px;min-width:0;flex-wrap:wrap}
+.camera-studio-options .camera-tool{padding:5px 6px;min-height:32px;font-size:11px;white-space:nowrap}
+.camera-drag-hint{font-size:10px;line-height:1.25;text-align:center;color:#526d93;width:100%;margin:0}
+.camera-studio-controls .camera-shutter{width:100%;min-width:0;padding:5px 7px;white-space:normal;text-align:center;line-height:1.25;gap:6px}
+.camera-studio-controls .camera-shutter-icon{flex-shrink:0;width:29px;height:29px}
+@media(min-width:1024px){.camera-studio{max-width:350px}}
+@media(max-width:360px){.camera-studio-controls{grid-template-columns:minmax(0,1fr);min-height:112px}.camera-studio-options{min-height:42px}}
