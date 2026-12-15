@@ -116,7 +116,7 @@
 .feature-unit + .feature-unit { border-left:1px solid #edf0f6; }
 .feature-unit strong,.feature-unit small { display:block; }
 .feature-unit strong { font-size:12px; font-weight:800; }
-.feature-unit small { margin-top:4px; font-size:11px; color:#7c8ba0; }
+.feature-unit small { margin-top:4px; font-size:11px; color:#52647b; }
 .feature-icon { display:grid; flex-shrink:0; place-items:center; width:42px; height:42px; border-radius:13px; background:#eef5ff; color:#2c73e3; }
 .experience-card { overflow:hidden; border-radius:19px; padding:12px 12px 23px; background:white; border:1px solid #eef2f9; box-shadow:0 6px 25px #234b7810; }
 .experience-visual { height:150px; display:grid; place-items:center; border-radius:12px; }

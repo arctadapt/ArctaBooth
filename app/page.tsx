@@ -1,16 +1,23 @@
 "use client"
 
 import { useCallback, useEffect, useRef, useState } from "react"
-import { QRCodeSVG } from "qrcode.react"
-import { upload } from "@vercel/blob/client"
-import SessionMedia from "@/components/session-media"
-import { analyzeFrame, renderCustomFrame, type CustomFrame } from "@/lib/custom-frame"
-import CameraView from "@/components/camera-view"
+import dynamic from "next/dynamic"
+import type { CustomFrame } from "@/lib/custom-frame"
 import PhotoStrip from "@/components/photo-strip"
 import BrowserCheck from "@/components/browser-check"
 import { Button } from "@/components/ui/button"
 import { templates, photoFilters } from "@/lib/templates"
 import { Mail, ArrowRight, Camera, Download, RotateCcw, Sparkles, Image as ImageIcon, ShieldCheck, Heart, Aperture } from "lucide-react"
+
+const CameraView = dynamic(() => import("@/components/camera-view"), {
+  ssr: false,
+  loading: () => <p role="status" className="py-10 text-center text-sm text-slate-600">Menyiapkan kamera...</p>,
+})
+const SessionMedia = dynamic(() => import("@/components/session-media"), { ssr: false })
+const QRCodeSVG = dynamic(() => import("qrcode.react").then(module => module.QRCodeSVG), {
+  ssr: false,
+  loading: () => <div role="status" className="grid h-[205px] w-[205px] place-items-center text-sm text-slate-600">Menyiapkan QR Code...</div>,
+})
 
 type Step = "welcome" | "template" | "capture" | "finishing" | "download"
 type Phase = "template" | "capture" | "finishing"
@@ -53,23 +60,43 @@ export default function Home() {
   const phaseRef = useRef<Phase | null>(null)
   const finishingRef = useRef<() => void>(() => {})
   const slotCount = customFrame ? customFrame.slots.length : 3
+  const sessionActive = step !== "welcome"
   useEffect(() => {
+    if (!sessionActive) return
+    const controller = new AbortController()
     let cancelled = false
-    fetch("/api/templates").then(response => response.json()).then(async (data: { templates: { name: string; url: string }[] }) => {
-      if (cancelled) return
-      setBuiltinTemplates(data.templates)
-      if (data.templates.length) {
-        setSelectedBuiltin(data.templates[0].url)
-        try { setCustomFrame(await analyzeFrame(data.templates[0].url)) }
-        catch (cause) { setError(cause instanceof Error ? cause.message : "Template tidak dapat dibaca.") }
+    setBusy(true)
+    async function loadTemplates() {
+      try {
+        const response = await fetch("/api/templates", { signal: controller.signal })
+        if (!response.ok) throw new Error("Gagal memuat template bawaan.")
+        const data: { templates: { name: string; url: string }[] } = await response.json()
+        if (cancelled) return
+        setBuiltinTemplates(data.templates)
+        if (data.templates.length) {
+          const url = data.templates[0].url
+          setSelectedBuiltin(url)
+          const { analyzeFrame } = await import("@/lib/custom-frame")
+          if (cancelled) return
+          const frame = await analyzeFrame(url)
+          if (!cancelled) setCustomFrame(frame)
+        }
+      } catch (cause) {
+        if (!cancelled) setError(cause instanceof Error ? cause.message : "Gagal memuat template bawaan.")
+      } finally {
+        if (!cancelled) setBusy(false)
       }
-    }).catch(() => { if (!cancelled) setError("Gagal memuat template bawaan.") })
-    return () => { cancelled = true }
-  }, [])
+    }
+    void loadTemplates()
+    return () => { cancelled = true; controller.abort() }
+  }, [sessionActive])
 
   async function chooseBuiltin(url: string) {
     setBusy(true); setError(null); setSelectedBuiltin(url); setAssignments({})
-    try { setCustomFrame(await analyzeFrame(url)) }
+    try {
+      const { analyzeFrame } = await import("@/lib/custom-frame")
+      setCustomFrame(await analyzeFrame(url))
+    }
     catch (cause) { setCustomFrame(null); setError(cause instanceof Error ? cause.message : "Template tidak dapat dibaca.") }
     finally { setBusy(false) }
   }
@@ -110,6 +137,7 @@ export default function Home() {
     phaseRef.current = null
     setPhase(null); setDeadline(null); setStep("welcome")
     setGallery([]); setAssignments({}); setPending(null); setSelectedSlot(null)
+    setBuiltinTemplates([]); setSelectedBuiltin(null); setCustomFrame(null); setBusy(false)
     setFinalImage(null); setSessionGif(null); setTakeGifs([]); setTakeFrames([]); setMediaReady(false); setSessionVideo(null); setCameraVideo(null); setShareUrl(null); setShareError(null); setEmail(""); setEmailStatus(null); uploadStartedRef.current = false; setMode("builtin"); setSelectedFilter(photoFilters[0]); setError(null)
   }
 
@@ -202,6 +230,7 @@ export default function Home() {
         reader.onerror = () => reject(new Error("File tidak dapat dibaca."))
         reader.readAsDataURL(file)
       })
+      const { analyzeFrame } = await import("@/lib/custom-frame")
       const result = await analyzeFrame(source)
       setCustomFrame(result)
       setAssignments({})
@@ -218,6 +247,7 @@ export default function Home() {
       if (!assigned.some(Boolean)) throw new Error("Pilih setidaknya satu foto untuk template.")
       let image: string
       if (customFrame) {
+        const { renderCustomFrame } = await import("@/lib/custom-frame")
         image = await renderCustomFrame(customFrame, assigned, selectedFilter.filter)
       } else {
         const element = document.getElementById("photo-strip")
@@ -249,6 +279,7 @@ export default function Home() {
       takeGifs.forEach((blob, index) => files.push(new File([blob], "gif-take-" + (index + 1) + ".gif", { type: "image/gif" })))
       if (sessionVideo) files.push(new File([sessionVideo], sessionVideo.type === "video/mp4" ? "video-sesi.mp4" : "video-sesi.webm", { type: sessionVideo.type || "video/webm" }))
       if (!mediaReady) throw new Error("GIF masih diproses. Tunggu sebentar.")
+      const { upload } = await import("@vercel/blob/client")
       const sessionId = crypto.randomUUID()
       const media: { name: string; url: string; type: string }[] = []
       for (const file of files) {
@@ -315,7 +346,7 @@ export default function Home() {
     <main className={"booth-app min-h-screen px-3 py-3 sm:px-5 sm:py-4 " + (step === "welcome" ? "" : step === "template" ? "booth-in-session booth-template-screen" : "booth-in-session")}>
       <div className="booth-shell mx-auto max-w-[1440px]">
         <header className="booth-nav mb-3 flex items-center justify-between gap-3">
-          <button onClick={reset} className="flex items-center gap-2.5 text-left" aria-label="Kembali ke beranda"><span className="brand-symbol"><Aperture className="h-5 w-5" /></span><span className="leading-tight"><strong className="block text-lg tracking-tight">ArctaBooth<span className="text-blue-600">.</span></strong><small className="block text-[10px] tracking-wide text-slate-500">Capture the moment</small></span></button>
+          <button onClick={reset} className="flex items-center gap-2.5 text-left" aria-label="ArctaBooth. Capture the moment — Home"><span className="brand-symbol"><Aperture className="h-5 w-5" /></span><span className="leading-tight"><strong className="block text-lg tracking-tight">ArctaBooth<span className="text-blue-600">.</span></strong><small className="block text-[10px] tracking-wide text-slate-500">Capture the moment</small></span></button>
           <div className="hidden items-center gap-9 text-sm font-medium text-slate-600 md:flex"><button onClick={reset} className="hover:text-blue-600">Home</button><button onClick={() => transition("template")} className="hover:text-blue-600">Photobooth</button><span className="text-slate-400">Made for memories</span></div>
           
         </header>
@@ -344,7 +375,7 @@ export default function Home() {
           <div className="booth-feature-bar relative z-20 mx-auto -mt-7 grid max-w-4xl gap-0 sm:grid-cols-3"><div className="feature-unit"><span className="feature-icon"><Camera className="h-5 w-5" /></span><span><strong>Snap your photos</strong><small>One shot at a time</small></span></div><div className="feature-unit"><span className="feature-icon"><ImageIcon className="h-5 w-5" /></span><span><strong>Choose your template</strong><small>Built-in or upload yours</small></span></div><div className="feature-unit"><span className="feature-icon"><Download className="h-5 w-5" /></span><span><strong>Save your memories</strong><small>Download your photo strip</small></span></div></div>
         </>}
 
-        {step === "template" && <section className="booth-workspace booth-stage booth-stage-template mx-auto max-w-7xl "><div className="stage-heading text-center"><span className="stage-kicker">✦ MAKE IT YOURS</span><h1 className="text-2xl font-bold tracking-tight sm:text-3xl">Pilih <em>Template</em></h1><p className="mt-1 text-sm text-muted-foreground">Pilih desain favoritmu, lalu mulai sesi foto.</p></div><div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1.8fr)_minmax(260px,0.7fr)] template-content"><div className="template-library min-w-0"><div className="template-mode-tabs flex flex-wrap gap-2"><Button variant={mode === "builtin" ? "default" : "outline"} onClick={() => { setMode("builtin"); setAssignments({}); setError(null); if (selectedBuiltin) void chooseBuiltin(selectedBuiltin) }}>Template Bawaan</Button><Button variant={mode === "upload" ? "default" : "outline"} onClick={() => { setMode("upload"); setCustomFrame(null); setAssignments({}); setError(null) }}>Upload Template</Button></div>{mode === "builtin" ? <div className="template-library-content space-y-3"><p className="text-sm font-semibold">Koleksi Template · {builtinTemplates.length} desain</p><div className="template-library-scroll" tabIndex={0} aria-label="Daftar template, dapat digulir"><div className="grid grid-cols-3 gap-3">{builtinTemplates.map(item => <button type="button" key={item.url} onClick={() => void chooseBuiltin(item.url)} aria-pressed={selectedBuiltin === item.url} className={"rounded-xl border-2 p-2 transition-all hover:-translate-y-0.5 hover:shadow-md " + (selectedBuiltin === item.url ? "border-blue-500 bg-blue-50" : "border-slate-200 bg-white")}><img src={item.url} alt={item.name} className="mx-auto h-24 w-full rounded-lg object-contain lg:h-28" /><p className="mt-2 truncate text-xs font-semibold capitalize">{item.name}</p></button>)}</div>{!builtinTemplates.length && <p className="text-sm text-muted-foreground">Belum ada gambar di public/templates.</p>}</div></div> : <div className="space-y-3 rounded-xl border border-dashed p-5"><h2 className="font-semibold">Upload template sendiri</h2><p className="text-sm text-muted-foreground">PNG, JPG, atau WebP. Kotak hijau menandai area foto; jumlah slot dibaca otomatis.</p><input aria-label="Pilih file template" type="file" accept="image/png,image/jpeg,image/webp" onChange={event => void uploadTemplate(event.target.files?.[0])} className="block w-full text-sm" />{customFrame && <p className="text-sm font-semibold">{customFrame.slots.length} slot foto terdeteksi</p>}</div>}<div className="template-action-bar"><div className="template-action-copy"><span className="template-action-icon"><Camera className="h-4 w-4" /></span><span><strong>Siap mengabadikan momen?</strong><small>{customFrame ? `${slotCount} slot foto siap diisi` : "Pilih template terlebih dahulu"}</small></span></div><Button className="template-action-button" disabled={busy || !customFrame} onClick={() => transition("capture")}>Mulai Sesi Foto <ArrowRight className="ml-2 h-4 w-4" /></Button></div></div><div className="template-choice-panel space-y-3 rounded-2xl border bg-slate-50/70 p-4"><div className="flex items-center justify-between"><h2 className="text-sm font-semibold">Preview template</h2><span className="rounded-full bg-white px-2 py-1 text-[10px] text-slate-500">Live preview</span></div><div className="mx-auto max-w-[155px] sm:max-w-[180px]">{preview()}</div><p className="text-center text-xs text-muted-foreground">{customFrame ? customFrame.slots.length + " slot foto" : "Pilih template"}</p></div></div>{error && <p role="alert" className="text-sm text-red-600">{error}</p>}</section>}
+        {step === "template" && <section className="booth-workspace booth-stage booth-stage-template mx-auto max-w-7xl "><div className="stage-heading text-center"><span className="stage-kicker">✦ MAKE IT YOURS</span><h1 className="text-2xl font-bold tracking-tight sm:text-3xl">Pilih <em>Template</em></h1><p className="mt-1 text-sm text-muted-foreground">Pilih desain favoritmu, lalu mulai sesi foto.</p></div><div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1.8fr)_minmax(260px,0.7fr)] template-content"><div className="template-library min-w-0"><div className="template-mode-tabs flex flex-wrap gap-2"><Button disabled={busy} variant={mode === "builtin" ? "default" : "outline"} onClick={() => { setMode("builtin"); setAssignments({}); setError(null); if (selectedBuiltin) void chooseBuiltin(selectedBuiltin) }}>Template Bawaan</Button><Button disabled={busy} variant={mode === "upload" ? "default" : "outline"} onClick={() => { setMode("upload"); setCustomFrame(null); setAssignments({}); setError(null) }}>Upload Template</Button></div>{mode === "builtin" ? <div className="template-library-content space-y-3"><p className="text-sm font-semibold">Koleksi Template · {builtinTemplates.length} desain</p><div className="template-library-scroll" tabIndex={0} aria-label="Daftar template, dapat digulir"><div className="grid grid-cols-3 gap-3">{builtinTemplates.map(item => <button type="button" key={item.url} disabled={busy} onClick={() => void chooseBuiltin(item.url)} aria-pressed={selectedBuiltin === item.url} className={"rounded-xl border-2 p-2 transition-all hover:-translate-y-0.5 hover:shadow-md " + (selectedBuiltin === item.url ? "border-blue-500 bg-blue-50" : "border-slate-200 bg-white")}><img src={item.url} alt={item.name} className="mx-auto h-24 w-full rounded-lg object-contain lg:h-28" /><p className="mt-2 truncate text-xs font-semibold capitalize">{item.name}</p></button>)}</div>{!builtinTemplates.length && <p role="status" className="text-sm text-muted-foreground">{busy ? "Memuat template..." : "Belum ada gambar di public/templates."}</p>}</div></div> : <div className="space-y-3 rounded-xl border border-dashed p-5"><h2 className="font-semibold">Upload template sendiri</h2><p className="text-sm text-muted-foreground">PNG, JPG, atau WebP. Kotak hijau menandai area foto; jumlah slot dibaca otomatis.</p><input aria-label="Pilih file template" type="file" accept="image/png,image/jpeg,image/webp" onChange={event => void uploadTemplate(event.target.files?.[0])} className="block w-full text-sm" />{customFrame && <p className="text-sm font-semibold">{customFrame.slots.length} slot foto terdeteksi</p>}</div>}<div className="template-action-bar"><div className="template-action-copy"><span className="template-action-icon"><Camera className="h-4 w-4" /></span><span><strong>Siap mengabadikan momen?</strong><small>{customFrame ? `${slotCount} slot foto siap diisi` : "Pilih template terlebih dahulu"}</small></span></div><Button className="template-action-button" disabled={busy || !customFrame} onClick={() => transition("capture")}>Mulai Sesi Foto <ArrowRight className="ml-2 h-4 w-4" /></Button></div></div><div className="template-choice-panel space-y-3 rounded-2xl border bg-slate-50/70 p-4"><div className="flex items-center justify-between"><h2 className="text-sm font-semibold">Preview template</h2><span className="rounded-full bg-white px-2 py-1 text-[10px] text-slate-500">Live preview</span></div><div className="mx-auto max-w-[155px] sm:max-w-[180px]">{preview()}</div><p className="text-center text-xs text-muted-foreground">{customFrame ? customFrame.slots.length + " slot foto" : "Pilih template"}</p></div></div>{error && <p role="alert" className="text-sm text-red-600">{error}</p>}</section>}
 
         {step === "capture" && <BrowserCheck><section className="booth-workspace booth-stage booth-stage-capture">
           <div className="capture-heading flex flex-wrap items-center justify-between gap-3"><div><span className="stage-kicker">✦ LIGHTS, CAMERA, YOU</span><h1 className="text-2xl font-bold tracking-tight text-slate-900">Sesi <em className="font-serif font-normal text-blue-600">Foto</em></h1><p className="mt-1 text-xs text-slate-500">Ambil foto, lalu isi template pilihanmu.</p></div><Button size="sm" variant="outline" onClick={() => transition("finishing")}>Lanjut ke Finishing <ArrowRight className="ml-2 h-4 w-4" /></Button></div>

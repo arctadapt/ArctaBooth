@@ -3,7 +3,9 @@ module.exports = {
   darkMode: ["class"],
   content: [
     "./pages/**/*.{ts,tsx}",
-    "./components/**/*.{ts,tsx}",
+    "./components/*.{ts,tsx}",
+    // Only the UI primitive imported by the current app. Add new UI imports here.
+    "./components/ui/button.tsx",
     "./app/**/*.{ts,tsx}",
     "./src/**/*.{ts,tsx}",
     "*.{js,ts,jsx,tsx,mdx}",
