@@ -357,3 +357,28 @@
 }
 @media(max-width:767px){.booth-welcome-hero .hero-heading{font-size:clamp(2.3rem,8.5vw,4rem)}}
 @media(prefers-reduced-motion:reduce){.booth-welcome-hero .hero-strip,.booth-welcome-hero .hero-sticker{translate:none;transition:none}.booth-welcome-hero .hero-cta:hover{transform:none}}
+
+/* Public legal pages and unobtrusive landing footer. */
+.booth-legal-footer{display:flex;align-items:center;justify-content:space-between;gap:8px 20px;flex-wrap:wrap;max-width:1100px;width:100%;margin:0 auto;padding:10px 12px 4px;color:#52647e;font-size:12px;line-height:1.6;flex-shrink:0}
+.booth-legal-footer nav{display:flex;gap:16px;flex-wrap:wrap}
+.booth-legal-footer a{text-decoration:underline;text-underline-offset:3px}
+.booth-legal-footer a:hover,.legal-body a:hover{color:#174bb0}
+.legal-page{min-height:100dvh;background:#f8fbff;color:#152342;padding:clamp(16px,4vw,48px)}
+.legal-header{display:flex;justify-content:space-between;align-items:center;gap:16px;flex-wrap:wrap;max-width:980px;margin:0 auto 24px}
+.legal-brand,.legal-back{display:inline-flex;align-items:center;gap:8px;min-height:44px}
+.legal-brand{font-size:19px}
+.legal-back{font-size:13px;color:#38577e}
+.legal-document{max-width:980px;margin:auto;border:1px solid #dce7f5;border-radius:24px;background:#fff;overflow:hidden;box-shadow:0 16px 45px #294d7a0d}
+.legal-intro{padding:clamp(24px,5vw,56px);background:linear-gradient(120deg,#eff6ff,#e1edff)}
+.legal-kicker{font-size:10px;letter-spacing:.16em;font-weight:700;color:#255ba8}
+.legal-intro h1{font-family:Georgia,serif;font-size:clamp(32px,5.5vw,60px);line-height:1.1;letter-spacing:-.04em;margin:12px 0}
+.legal-intro p{font-size:15px;color:#435875;max-width:620px;line-height:1.7}
+.legal-date{display:block;font-size:12px;color:#52647e;margin-top:18px}
+.legal-body{padding:clamp(24px,5vw,56px);display:grid;gap:28px;line-height:1.8;font-size:15px;overflow-wrap:anywhere;color:#374762}
+.legal-body section{display:grid;gap:10px}
+.legal-body h2{font-size:19px;line-height:1.4;font-weight:700;color:#152342}
+.legal-body ul{list-style:disc;padding-left:22px;display:grid;gap:8px}
+.legal-body a{color:#1d57b7;text-decoration:underline;text-underline-offset:3px}
+.legal-page .booth-legal-footer{max-width:980px;margin-top:12px}
+.legal-page a:focus-visible,.booth-legal-footer a:focus-visible{outline:2px solid #1764e7;outline-offset:4px;border-radius:2px}
+@media(max-width:480px){.booth-legal-footer{justify-content:center;text-align:center}.legal-header{gap:8px}.legal-document{border-radius:18px}}
