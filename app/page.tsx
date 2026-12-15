@@ -54,6 +54,9 @@ export default function Home() {
   const [emailSending, setEmailSending] = useState(false)
   const [emailStatus, setEmailStatus] = useState<string | null>(null)
   const uploadStartedRef = useRef(false)
+  const deliveryRef = useRef<{ id: string; grant?: string; uploaded: Map<string, { name: string; url: string; type: string }>; transferred: Set<string> } | null>(null)
+  const deliveryBusyRef = useRef(false)
+  const [deliveryProgress, setDeliveryProgress] = useState("")
   const [selectedFilter, setSelectedFilter] = useState(photoFilters[0])
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -138,7 +141,7 @@ export default function Home() {
     setPhase(null); setDeadline(null); setStep("welcome")
     setGallery([]); setAssignments({}); setPending(null); setSelectedSlot(null)
     setBuiltinTemplates([]); setSelectedBuiltin(null); setCustomFrame(null); setBusy(false)
-    setFinalImage(null); setSessionGif(null); setTakeGifs([]); setTakeFrames([]); setMediaReady(false); setSessionVideo(null); setCameraVideo(null); setShareUrl(null); setShareError(null); setEmail(""); setEmailStatus(null); uploadStartedRef.current = false; setMode("builtin"); setSelectedFilter(photoFilters[0]); setError(null)
+    setFinalImage(null); setSessionGif(null); setTakeGifs([]); setTakeFrames([]); setMediaReady(false); setSessionVideo(null); setCameraVideo(null); setShareUrl(null); setShareError(null); setEmail(""); setEmailStatus(null); uploadStartedRef.current = false; deliveryRef.current = null; setDeliveryProgress(""); setMode("builtin"); setSelectedFilter(photoFilters[0]); setError(null)
   }
 
   function placePhoto(slot: number, photoIndex: number) {
@@ -257,7 +260,7 @@ export default function Home() {
         image = canvas.toDataURL("image/png")
       }
       phaseRef.current = null; setPhase(null); setDeadline(null)
-      setFinalImage(image); setSessionGif(null); setTakeGifs([]); setMediaReady(false); uploadStartedRef.current = false; setSessionVideo(cameraVideo); setShareUrl(null); setStep("download")
+      setFinalImage(image); setSessionGif(null); setTakeGifs([]); setMediaReady(false); uploadStartedRef.current = false; deliveryRef.current = null; setDeliveryProgress(""); setSessionVideo(cameraVideo); setShareUrl(null); setStep("download")
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Gagal membuat hasil foto.")
     } finally { setBusy(false) }
@@ -265,8 +268,9 @@ export default function Home() {
   finishingRef.current = () => { void generate() }
 
   async function createShareLink() {
-    if (!finalImage || sharing) return
-    setSharing(true); setShareError(null)
+    if (!finalImage || deliveryBusyRef.current) return
+    deliveryBusyRef.current = true
+    setSharing(true); setShareError(null); setDeliveryProgress("Menyiapkan file…")
     try {
       const files: File[] = []
       const imageBlob = await (await fetch(finalImage)).blob()
@@ -280,34 +284,55 @@ export default function Home() {
       if (sessionVideo) files.push(new File([sessionVideo], sessionVideo.type === "video/mp4" ? "video-sesi.mp4" : "video-sesi.webm", { type: sessionVideo.type || "video/webm" }))
       if (!mediaReady) throw new Error("GIF masih diproses. Tunggu sebentar.")
       const { upload } = await import("@vercel/blob/client")
-      const sessionId = crypto.randomUUID()
-      const media: { name: string; url: string; type: string }[] = []
-      for (let offset = 0; offset < files.length; offset += 3) {
-        await Promise.all(files.slice(offset, offset + 3).map(async file => {
-        const uploaded = await upload("sessions/" + sessionId + "/" + file.name, file, {
-          access: "public",
-          handleUploadUrl: "/api/sessions/upload",
-          contentType: file.type,
-          multipart: file.size > 8 * 1024 * 1024,
+      const delivery = deliveryRef.current ?? { id: crypto.randomUUID(), uploaded: new Map<string, { name: string; url: string; type: string }>(), transferred: new Set<string>() }
+      deliveryRef.current = delivery
+      const sessionId = delivery.id
+      async function storageRequest(body: Record<string, unknown>) {
+        const response = await fetch("/api/sessions", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ sessionId, ...body }), signal: AbortSignal.timeout(57000),
         })
-        media.push({ name: file.name, url: uploaded.url, type: file.type })
+        const data = await response.json().catch(() => ({error:"Server penyimpanan gagal (HTTP " + response.status + ")."}))
+        if (!response.ok) throw new Error(data.error || "Gagal menyimpan hasil sesi.")
+        return data as { grant?: string; shareUrl?: string; success?: boolean }
+      }
+      for (let offset = 0; offset < files.length; offset += 3) {
+        const results = await Promise.allSettled(files.slice(offset, offset + 3).map(async file => {
+          if (delivery.uploaded.has(file.name)) return
+          const uploaded = await upload("sessions/" + sessionId + "/" + file.name, file, {
+            access: "public", handleUploadUrl: "/api/sessions/upload",
+            contentType: file.type, multipart: file.size > 8 * 1024 * 1024,
+          })
+          delivery.uploaded.set(file.name, {name:file.name,url:uploaded.url,type:file.type})
+          setDeliveryProgress("Upload file " + delivery.uploaded.size + "/" + files.length)
         }))
+        const failed = results.find(result => result.status === "rejected")
+        if (failed?.status === "rejected") throw failed.reason
       }
-      const response = await fetch("/api/sessions", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ sessionId, media }),
-        signal: AbortSignal.timeout(290000),
-      })
-      const raw = await response.text()
-      let data: { shareUrl?: string; error?: string } = {}
-      try { data = JSON.parse(raw) } catch {
-        throw new Error(response.status === 413 ? "Ukuran upload terlalu besar." : "Server gagal membuat QR (HTTP " + response.status + "). Coba ulangi.")
+      if (!delivery.grant) {
+        setDeliveryProgress("Membuat folder Google Drive…")
+        const initialized = await storageRequest({action:"init"})
+        if (!initialized.grant) throw new Error("Folder sesi gagal disiapkan.")
+        delivery.grant = initialized.grant
       }
-      if (!response.ok || !data.shareUrl) throw new Error(data.error || "Gagal membuat tautan.")
+      const media = Array.from(delivery.uploaded.values())
+      for (let offset = 0; offset < media.length; offset += 3) {
+        const results = await Promise.allSettled(media.slice(offset, offset + 3).map(async item => {
+          if (delivery.transferred.has(item.name)) return
+          setDeliveryProgress("Menyimpan ke Google Drive " + delivery.transferred.size + "/" + media.length)
+          await storageRequest({action:"transfer",grant:delivery.grant,media:item})
+          delivery.transferred.add(item.name)
+          setDeliveryProgress("Menyimpan ke Google Drive " + delivery.transferred.size + "/" + media.length)
+        }))
+        const failed = results.find(result => result.status === "rejected")
+        if (failed?.status === "rejected") throw failed.reason
+      }
+      setDeliveryProgress("Membuat tautan QR…")
+      const data = await storageRequest({action:"finish",grant:delivery.grant})
+      if (!data.shareUrl) throw new Error("Gagal membuat tautan.")
       setShareUrl(data.shareUrl)
     } catch (cause) { setShareError(cause instanceof Error ? cause.message : "Gagal mengunggah hasil sesi.") }
-    finally { setSharing(false) }
+    finally { deliveryBusyRef.current = false; setSharing(false) }
   }
 
   useEffect(() => {
@@ -422,7 +447,7 @@ export default function Home() {
                   <div className="h-9 w-9 animate-spin rounded-full border-4 border-slate-200 border-t-blue-600" />
                   <span className="text-xs text-slate-500">Menyiapkan QR Code...</span>
                 </div>
-                <p className="text-xs text-slate-500">{sharing ? "Mengunggah hasil sesi ke Google Drive" : mediaReady ? "Menyiapkan tautan sesi" : "Memproses foto, GIF, dan video"}</p>
+                <p className="text-xs text-slate-500">{sharing ? deliveryProgress || "Mengunggah hasil sesi ke Google Drive" : mediaReady ? "Menyiapkan tautan sesi" : "Memproses foto, GIF, dan video"}</p>
                 {shareError && <p role="alert" className="text-sm text-red-600">{shareError}</p>}
                 {shareError && <Button size="sm" variant="outline" onClick={() => void createShareLink()}>Coba Lagi</Button>}
               </>}
@@ -436,7 +461,7 @@ export default function Home() {
               <p className="text-center text-xs text-slate-400">Foto, GIF, dan video tersedia dalam satu folder sesi.</p>
             </form>
           </div>
-          <Button variant="ghost" onClick={reset}><RotateCcw className="mr-2 h-4 w-4" /> Sesi Baru</Button>
+          <Button variant="ghost" disabled={sharing || emailSending} onClick={reset}><RotateCcw className="mr-2 h-4 w-4" /> Sesi Baru</Button>
         </section>}
       </div>
     </main>
