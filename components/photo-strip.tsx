@@ -5,7 +5,7 @@ import type { templates } from "@/lib/templates"
 
 interface PhotoStripProps {
   photos: string[]
-  template: (typeof templates)[0]
+  template: (typeof templates)[number] & { backgroundImage?: string; backgroundSize?: string }
 }
 
 export default function PhotoStrip({ photos, template }: PhotoStripProps) {
